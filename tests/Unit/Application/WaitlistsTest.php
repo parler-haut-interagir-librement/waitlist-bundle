@@ -17,6 +17,7 @@ use Phil\WaitlistBundle\Domain\Event\EntryJoined;
 use Phil\WaitlistBundle\Domain\Event\EntryLeft;
 use Phil\WaitlistBundle\Domain\Event\OfferAccepted;
 use Phil\WaitlistBundle\Domain\Event\OfferDeclined;
+use Phil\WaitlistBundle\Domain\Event\OfferExtended;
 use Phil\WaitlistBundle\Domain\Event\OfferLapsed;
 use Phil\WaitlistBundle\Domain\Event\PlaceOffered;
 use Phil\WaitlistBundle\Domain\Event\WaitlistDrawn;
@@ -25,12 +26,12 @@ use Phil\WaitlistBundle\Domain\Model\Entry;
 use Phil\WaitlistBundle\Domain\Model\Waitlist;
 use Phil\WaitlistBundle\Domain\Status\EntryStatus;
 use Phil\WaitlistBundle\Domain\Status\WaitlistMode;
-use Phil\WaitlistBundle\Tests\Unit\Fixture\FrozenClock;
 use Phil\WaitlistBundle\Tests\Unit\Fixture\InMemoryEntries;
 use Phil\WaitlistBundle\Tests\Unit\Fixture\InMemoryWaitlists;
 use Phil\WaitlistBundle\Tests\Unit\Fixture\RecordingEvents;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Clock\MockClock;
 use UnexpectedValueException;
 
 #[CoversClass(Waitlists::class)]
@@ -43,12 +44,13 @@ use UnexpectedValueException;
 #[CoversClass(PlaceOffered::class)]
 #[CoversClass(OfferAccepted::class)]
 #[CoversClass(OfferDeclined::class)]
+#[CoversClass(OfferExtended::class)]
 #[CoversClass(OfferLapsed::class)]
 #[CoversClass(EntryLeft::class)]
 #[CoversClass(WaitlistDrawn::class)]
 final class WaitlistsTest extends TestCase
 {
-    private FrozenClock $clock;
+    private MockClock $clock;
 
     private InMemoryWaitlists $lists;
 
@@ -58,7 +60,7 @@ final class WaitlistsTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->clock = new FrozenClock();
+        $this->clock = new MockClock('2026-11-01 12:00:00 UTC');
         $this->lists = new InMemoryWaitlists();
         $this->entries = new InMemoryEntries($this->lists);
         $this->events = new RecordingEvents();
@@ -72,7 +74,7 @@ final class WaitlistsTest extends TestCase
     private function join(Waitlists $service, Waitlist $waitlist, string $participant, int $places = 1): Entry
     {
         $entry = $service->join($waitlist->id, $participant, $places);
-        $this->clock->move('+1 second');
+        $this->clock->modify('+1 second');
 
         return $entry;
     }
@@ -281,7 +283,7 @@ final class WaitlistsTest extends TestCase
         $entry = $this->join($service, $waitlist, 'account-1');
         $service->release($waitlist->id, 1);
         $this->events->events = [];
-        $this->clock->move('+3599 seconds');
+        $this->clock->modify('+3599 seconds');
 
         self::assertSame($entry, $service->accept($entry->id));
 
@@ -307,7 +309,7 @@ final class WaitlistsTest extends TestCase
         }
 
         $service->release($waitlist->id, 1);
-        $this->clock->move('+3600 seconds');
+        $this->clock->modify('+3600 seconds');
 
         try {
             $service->accept($entry->id);
@@ -317,6 +319,72 @@ final class WaitlistsTest extends TestCase
         }
 
         self::assertSame(EntryStatus::Offered, $entry->status());
+    }
+
+    public function testAnExtendedOfferKeepsItsPlacesPastTheOldDeadline(): void
+    {
+        $service = $this->service();
+        $waitlist = $service->open('session', 'S-1');
+        $entry = $this->join($service, $waitlist, 'account-1');
+        $next = $this->join($service, $waitlist, 'account-2');
+        $service->release($waitlist->id, 1);
+        $this->events->events = [];
+        $this->entries->saved = [];
+        $this->clock->modify('+1800 seconds');
+        $deadline = $this->clock->now()->modify('+2 hours');
+
+        self::assertSame($entry, $service->extend($entry->id, $deadline));
+
+        self::assertEquals($deadline, $entry->offerExpiresAt());
+        self::assertSame(['OfferExtended '.$entry->id], $this->events->names());
+        self::assertSame([$entry->id], $this->entries->refreshed);
+        self::assertSame([$entry->id.' locked'], $this->entries->saved);
+
+        $this->clock->modify('+1 hour');
+
+        self::assertSame(0, $service->lapseExpired());
+        self::assertSame(EntryStatus::Offered, $entry->status());
+        self::assertSame(EntryStatus::Waiting, $next->status());
+        self::assertEquals(new ListCount(1, 1, 0), $service->count($waitlist->id));
+
+        self::assertSame($entry, $service->accept($entry->id));
+    }
+
+    public function testOnlyARunningOfferIsExtendedToALaterDeadline(): void
+    {
+        $service = $this->service();
+        $waitlist = $service->open('session', 'S-1');
+        $entry = $this->join($service, $waitlist, 'account-1');
+
+        try {
+            $service->extend($entry->id, $this->clock->now()->modify('+1 day'));
+            self::fail('A waiting entry has no offer.');
+        } catch (WaitlistRefused $waitlistRefused) {
+            self::assertSame(RefusalReason::NoOffer, $waitlistRefused->reason);
+        }
+
+        $service->release($waitlist->id, 1);
+        $deadline = $entry->offerExpiresAt();
+        self::assertNotNull($deadline);
+
+        try {
+            $service->extend($entry->id, $deadline);
+            self::fail('The same deadline extends nothing.');
+        } catch (InvalidWaitlist $invalidWaitlist) {
+            self::assertSame('An offer is extended to a later deadline.', $invalidWaitlist->getMessage());
+        }
+
+        $this->clock->modify('+3600 seconds');
+
+        try {
+            $service->extend($entry->id, $this->clock->now()->modify('+1 day'));
+            self::fail('The deadline has come.');
+        } catch (WaitlistRefused $waitlistRefused) {
+            self::assertSame(RefusalReason::OfferExpired, $waitlistRefused->reason);
+        }
+
+        self::assertEquals($deadline, $entry->offerExpiresAt());
+        self::assertSame([], array_filter($this->events->names(), static fn (string $name): bool => str_starts_with($name, 'OfferExtended')));
     }
 
     public function testADeclinedOfferGoesToTheNext(): void
@@ -395,11 +463,11 @@ final class WaitlistsTest extends TestCase
         $third = $this->join($service, $waitlist, 'account-3');
         $elsewhere = $this->join($service, $other, 'account-1');
         $service->release($waitlist->id, 1);
-        $this->clock->move('+30 minutes');
+        $this->clock->modify('+30 minutes');
         $service->release($waitlist->id, 1);
         $service->release($other->id, 1);
 
-        $this->clock->move('+30 minutes');
+        $this->clock->modify('+30 minutes');
         $this->events->events = [];
         $this->entries->limits = [];
 
@@ -410,7 +478,7 @@ final class WaitlistsTest extends TestCase
         self::assertSame([2, 2, 2], $this->entries->limits);
         self::assertSame(0, $service->lapseExpired());
 
-        $this->clock->move('+30 minutes');
+        $this->clock->modify('+30 minutes');
         self::assertSame(2, $service->lapseExpired());
         self::assertSame([EntryStatus::Lapsed, EntryStatus::Lapsed], [$second->status(), $elsewhere->status()]);
         self::assertSame(1, $waitlist->heldPlaces());
@@ -427,7 +495,7 @@ final class WaitlistsTest extends TestCase
         $service->release($waitlist->id, 1);
         $service->release($other->id, 1);
 
-        $this->clock->move('+2 hours');
+        $this->clock->modify('+2 hours');
         unset($this->lists->waitlists[$waitlist->id]);
 
         self::assertSame(1, $service->lapseExpired());
@@ -580,7 +648,7 @@ final class WaitlistsTest extends TestCase
         }
 
         for ($index = 1; $index <= 100; ++$index) {
-            $this->clock->move('+1 second');
+            $this->clock->modify('+1 second');
             $service->join($waitlist->id, 'account-'.$index);
         }
 
@@ -601,7 +669,7 @@ final class WaitlistsTest extends TestCase
         $this->entries->limits = [];
 
         $service->release($waitlist->id, 1);
-        $this->clock->move('+3 days');
+        $this->clock->modify('+3 days');
         $service->lapseExpired();
 
         self::assertSame([100, 100, 100, 100], $this->entries->limits);
@@ -673,7 +741,7 @@ final class WaitlistsTest extends TestCase
         $waitlist = $service->open('session', 'S-1');
         $entry = $this->join($service, $waitlist, 'account-1');
         $service->release($waitlist->id, 1);
-        $this->clock->move('+2 hours');
+        $this->clock->modify('+2 hours');
         $this->lists->saved = [];
         $this->entries->saved = [];
 

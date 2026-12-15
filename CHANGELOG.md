@@ -1,8 +1,25 @@
 # Changelog
 
+[Français](CHANGELOG.fr.md)
+
 All notable changes to `phil/waitlist-bundle` will be documented in this file.
 
 Updates should follow the [Keep a CHANGELOG](https://keepachangelog.com/) principles.
+
+## 0.2.0-alpha - 2026-12-15
+
+### Added
+
+- `Waitlists::extend()` holds an offer until a later deadline, under the list's lock: the entry keeps its places, and
+  the offer lapses only at the new deadline, never at the old one. An entry without an offer is refused with
+  `RefusalReason::NoOffer`, an offer whose deadline has come with `RefusalReason::OfferExpired`, a deadline that is not
+  later with `InvalidWaitlist`. The `OfferExtended` event follows, and the `notifications.extended` option names its
+  notification type, null by default; each extension is its own notification.
+
+### Changed
+
+- The development requirements accept `phil/notifications-bundle` 0.5, the minor version of its main branch and no
+  earlier one, so that the package installs on its own beside that bundle.
 
 ## 0.1.0-alpha - 2026-11-27
 
