@@ -1,4 +1,4 @@
-<!-- phil-dev source-sha256=1aee39b1868602db76190e60e0fe90b618de0c920a39d6181e859e3231e4c40a -->
+<!-- phil-dev source-sha256=48e95b013f8b4634a357816c36d290df57e1702378c54e359a132e5883d964e2 -->
 # Journal des modifications
 
 [English](CHANGELOG.md)
@@ -6,6 +6,18 @@
 Tous les changements notables de `phil/waitlist-bundle` sont consignés dans ce fichier.
 
 Les mises à jour suivent les principes de [Keep a CHANGELOG](https://keepachangelog.com/).
+
+## 0.2.1-alpha - 2026-12-22
+
+### Modifié
+
+- Les dépendances de développement prennent `phil/notifications-bundle` 0.7, la version mineure publiée le 2026-12-16,
+  et aucune plus ancienne.
+
+### Corrigé
+
+- Une offre dure le temps prévu autour d'un changement d'heure, quand l'horloge est dans un fuseau qui en a un : l'écart
+  était d'une heure.
 
 ## 0.2.0-alpha - 2026-12-15
 
