@@ -6,6 +6,27 @@ All notable changes to `phil/waitlist-bundle` will be documented in this file.
 
 Updates should follow the [Keep a CHANGELOG](https://keepachangelog.com/) principles.
 
+## 0.4.0-alpha - 2027-01-01
+
+**When upgrading:** if the application registered an exporter or an eraser of its own under the module name `waitlist`,
+remove it: phil/privacy-bundle refuses two modules of one name.
+
+### Security
+
+- With `phil/privacy-bundle` 0.6.4 or later, a participant's entries are part of their access and erasure requests; they
+  were missing from both, and an erasure reported done left their identifier in the table and their place in line. The
+  erasure takes the participant out of the lists, whose places are offered to the next, and deletes their entries. See
+  [Personal data](doc/waitlists.md#personal-data).
+
+### Added
+
+- The port `ParticipantEntries`, which reads and deletes every entry of a participant.
+
+### Changed
+
+- The development requirements accept `phil/notifications-bundle` 0.10, the minor version its main branch opens, as well
+  as 0.9.
+
 ## 0.3.0-alpha - 2026-12-29
 
 **When upgrading**: on MySQL and MariaDB, run the migration that the next `doctrine:migrations:diff` writes, which
